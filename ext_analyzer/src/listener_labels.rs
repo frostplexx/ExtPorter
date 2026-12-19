@@ -241,6 +241,14 @@ pub fn get_listener_label(api: &str) -> &str {
 ///
 /// Note: This does a linear search, so it's not as efficient as get_listener_label
 pub fn get_api_from_label(label: &str) -> Option<&'static str> {
+    // Prefer the canonical `chrome.*` entry when both `chrome.*` and `browser.*`
+    // share the same human-readable label (HashMap iteration order is random).
+    if let Some((&k, _)) = LISTENER_LABELS
+        .iter()
+        .find(|(k, &v)| v == label && k.starts_with("chrome."))
+    {
+        return Some(k);
+    }
     LISTENER_LABELS
         .iter()
         .find(|(_, &v)| v == label)

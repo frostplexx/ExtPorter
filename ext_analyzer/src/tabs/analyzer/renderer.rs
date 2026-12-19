@@ -430,7 +430,7 @@ fn render_extension_details(
     area: &ratatui::layout::Rect,
     state: &AppState,
     selected_ext: Option<&crate::types::Extension>,
-    _image_handler: &mut ImageHandler,
+    image_handler: &mut ImageHandler,
     image_protocols: &mut Vec<Option<StatefulProtocol>>,
 ) {
     if let Some(ext) = selected_ext {
@@ -457,7 +457,14 @@ fn render_extension_details(
         f.render_widget(name_text, center_chunks[0]);
 
         // Images area
-        render_images(f, &center_chunks[2], state, ext, image_protocols);
+        render_images(
+            f,
+            &center_chunks[2],
+            state,
+            ext,
+            image_protocols,
+            image_handler.supports_images(),
+        );
 
         // Metadata area
         render_metadata(f, &center_chunks[1], state, ext);
@@ -479,11 +486,30 @@ fn render_images(
     state: &AppState,
     ext: &crate::types::Extension,
     image_protocols: &mut Vec<Option<StatefulProtocol>>,
+    supports_images: bool,
 ) {
     if let Some(ref cws) = ext.cws_info {
         let image_count = cws.images.screenshots.len();
 
         if image_count > 0 {
+            if !supports_images {
+                let unsupported = Paragraph::new(vec![
+                    Line::from(Span::styled(
+                        "Image preview unavailable in this terminal",
+                        Style::default()
+                            .fg(state.theme.text_muted)
+                            .add_modifier(Modifier::DIM),
+                    )),
+                    Line::from(Span::styled(
+                        format!("{} screenshot(s) available via Chrome Web Store", image_count),
+                        Style::default().fg(state.theme.text_muted),
+                    )),
+                ])
+                .block(Block::default().borders(Borders::ALL).title("Images"));
+                f.render_widget(unsupported, *area);
+                return;
+            }
+
             // Create dynamic constraints - divide horizontal space equally among all images
             let constraints: Vec<Constraint> = (0..image_count)
                 .map(|_| Constraint::Ratio(1, image_count as u32))

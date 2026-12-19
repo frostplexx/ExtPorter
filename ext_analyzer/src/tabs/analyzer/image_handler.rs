@@ -124,7 +124,6 @@ impl ImageHandler {
     }
     
     /// Check if the terminal supports image rendering
-    #[allow(dead_code)]
     pub fn supports_images(&self) -> bool {
         self.picker.is_some()
     }

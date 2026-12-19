@@ -45,13 +45,7 @@ impl DualBrowserManager {
             "CHROME_OLD"
         };
         let base = std::env::var(env_var).map_err(|_| anyhow!("{} not set", env_var))?;
-
-        let path = PathBuf::from(&base);
-
-        if !path.exists() {
-            return Err(anyhow!("Chrome not found at {:?}", path));
-        }
-        Ok(path)
+        resolve_chrome_executable(env_var, &PathBuf::from(&base))
     }
 
     async fn launch_browser(
@@ -129,11 +123,21 @@ impl DualBrowserManager {
         let mv3_user_data =
             tempfile::tempdir().map_err(|e| anyhow!("Failed to create temp dir: {}", e))?;
 
-        let (mv2_browser, mv2_handler) =
+        let (mut mv2_browser, mv2_handler) =
             Self::launch_browser(mv2_chrome, mv2_path, &mv2_user_data.path().to_path_buf()).await?;
 
         let (mv3_browser, mv3_handler) =
-            Self::launch_browser(mv3_chrome, mv3_path, &mv3_user_data.path().to_path_buf()).await?;
+            match Self::launch_browser(mv3_chrome, mv3_path, &mv3_user_data.path().to_path_buf())
+                .await
+            {
+                Ok(result) => result,
+                Err(e) => {
+                    tracing::error!("MV3 browser launch failed, closing MV2 browser: {}", e);
+                    let _ = mv2_browser.close().await;
+                    mv2_handler.abort();
+                    return Err(e);
+                }
+            };
 
         self.mv2_browser = Some(mv2_browser);
         self.mv3_browser = Some(mv3_browser);
@@ -163,6 +167,92 @@ impl DualBrowserManager {
         self._mv3_user_data = None;
         tracing::debug!("Browsers closed");
     }
+}
+
+fn is_executable(path: &std::path::Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.is_file() => {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                metadata.permissions().mode() & 0o111 != 0
+            }
+            #[cfg(not(unix))]
+            {
+                true
+            }
+        }
+        _ => false,
+    }
+}
+
+/// Resolve a CHROME_OLD / CHROME_LATESTS value to an actual browser executable.
+///
+/// Accepts either a direct path to the executable, or a Chrome-for-Testing/Puppeteer
+/// version directory (e.g. `.../chrome/mac_arm-130.0.6723.116`) and searches the
+/// known macOS/Linux layout relative to it.
+pub fn resolve_chrome_executable(env_var: &str, base: &std::path::Path) -> Result<PathBuf> {
+    if !base.exists() {
+        return Err(anyhow!(
+            "{} points to a path that does not exist: {:?}",
+            env_var,
+            base
+        ));
+    }
+
+    if base.is_file() {
+        if !is_executable(base) {
+            return Err(anyhow!(
+                "{} points to a file that is not executable: {:?}",
+                env_var,
+                base
+            ));
+        }
+        return Ok(base.to_path_buf());
+    }
+
+    if base.is_dir() {
+        let candidates = [
+            // macOS Chrome for Testing (Puppeteer layout)
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            // Direct Chrome for Testing app directory
+            "Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+            "Contents/MacOS/Google Chrome for Testing",
+            // System Chrome app directory fallback
+            "Google Chrome.app/Contents/MacOS/Google Chrome",
+            // Linux Chrome for Testing layouts
+            "chrome-linux64/chrome",
+            "chrome-linux/chrome",
+            "chrome",
+        ];
+
+        for relative in candidates {
+            let candidate = base.join(relative);
+            if is_executable(&candidate) {
+                tracing::debug!(
+                    "Resolved {} directory {:?} to executable {:?}",
+                    env_var,
+                    base,
+                    candidate
+                );
+                return Ok(candidate);
+            }
+        }
+
+        return Err(anyhow!(
+            "{} directory {:?} does not contain a recognized Chrome executable. Checked: {}",
+            env_var,
+            base,
+            candidates.join(", ")
+        ));
+    }
+
+    Err(anyhow!(
+        "{} points to an unsupported path type: {:?}",
+        env_var,
+        base
+    ))
 }
 
 pub type SharedBrowserManager = Arc<tokio::sync::Mutex<DualBrowserManager>>;
@@ -204,4 +294,110 @@ pub async fn run_browser_manager(
     manager.close_all().await;
     tracing::info!("Browser manager stopped");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn write_executable(path: &PathBuf) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, b"#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(path).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(path, perms).unwrap();
+        }
+    }
+
+    #[test]
+    fn resolves_direct_executable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("chrome");
+        write_executable(&exe);
+
+        let resolved = resolve_chrome_executable("CHROME_OLD", &exe).unwrap();
+        assert_eq!(resolved, exe);
+    }
+
+    #[test]
+    fn resolves_macos_arm64_puppeteer_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join(
+            "chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing",
+        );
+        write_executable(&exe);
+
+        let resolved = resolve_chrome_executable("CHROME_OLD", dir.path()).unwrap();
+        assert_eq!(resolved, exe);
+    }
+
+    #[test]
+    fn resolves_macos_contents_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("Contents/MacOS/Google Chrome for Testing");
+        write_executable(&exe);
+
+        let resolved = resolve_chrome_executable("CHROME_LATESTS", dir.path()).unwrap();
+        assert_eq!(resolved, exe);
+    }
+
+    #[test]
+    fn resolves_linux_puppeteer_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("chrome-linux64/chrome");
+        write_executable(&exe);
+
+        let resolved = resolve_chrome_executable("CHROME_OLD", dir.path()).unwrap();
+        assert_eq!(resolved, exe);
+    }
+
+    #[test]
+    fn rejects_directory_without_chrome() {
+        let dir = tempfile::tempdir().unwrap();
+        let err = resolve_chrome_executable("CHROME_OLD", dir.path()).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("CHROME_OLD"));
+        assert!(message.contains("does not contain"));
+    }
+
+    #[test]
+    fn rejects_missing_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("does-not-exist");
+        let err = resolve_chrome_executable("CHROME_LATESTS", &missing).unwrap_err();
+        let message = err.to_string();
+        assert!(message.contains("CHROME_LATESTS"));
+        assert!(message.contains("does not exist"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_non_executable_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("chrome");
+        fs::write(&exe, b"not executable").unwrap();
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mut perms = fs::metadata(&exe).unwrap().permissions();
+            perms.set_mode(0o644);
+            fs::set_permissions(&exe, perms).unwrap();
+        }
+
+        let err = resolve_chrome_executable("CHROME_OLD", &exe).unwrap_err();
+        assert!(err.to_string().contains("not executable"));
+    }
+
+    #[test]
+    fn get_chrome_path_reports_missing_env_var() {
+        let var = "EXTPORTER_TEST_MISSING_CHROME_VAR";
+        std::env::remove_var(var);
+        let err = resolve_chrome_executable(var, std::path::Path::new("/nonexistent")).unwrap_err();
+        assert!(err.to_string().contains("does not exist"));
+    }
 }

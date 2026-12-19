@@ -27,13 +27,65 @@ use browser::{create_shared_browser_manager, run_browser_manager, BrowserCommand
 use extension_downloader::{ChunkedDownload, ExtensionDownloader};
 use types::AppEvent;
 
+fn print_version() {
+    println!(
+        "ext_analyzer {} ({}-{})",
+        env!("CARGO_PKG_VERSION"),
+        std::env::consts::OS,
+        std::env::consts::ARCH
+    );
+}
+
+fn print_help() {
+    println!(
+        "ExtPorter analyzer client {}\n\n\
+         Usage: ext_analyzer [OPTIONS]\n\n\
+         Options:\n  \
+           --version, -V   Print version and exit\n  \
+           --help, -h      Print this help and exit\n\n\
+         Environment:\n  \
+           WS_URL             WebSocket server URL (default: ws://localhost:8080)\n  \
+           CHROME_OLD         Path to an executable or Chrome version directory for MV2\n  \
+           CHROME_LATESTS     Path to an executable or Chrome version directory for MV3\n  \
+           EXT_ANALYZER_LOG   Path to the log file (default: <temp-dir>/ext_analyzer.log)",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn resolve_log_path(value: Option<std::ffi::OsString>) -> std::path::PathBuf {
+    match value {
+        Some(path) if !path.is_empty() => std::path::PathBuf::from(path),
+        _ => std::env::temp_dir().join("ext_analyzer.log"),
+    }
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
-    // Load environment variables
+    // Handle CLI flags before initializing the terminal/async services.
+    for arg in std::env::args().skip(1) {
+        match arg.as_str() {
+            "--version" | "-V" => {
+                print_version();
+                return Ok(());
+            }
+            "--help" | "-h" => {
+                print_help();
+                return Ok(());
+            }
+            _ => {}
+        }
+    }
+
+    // Load environment variables (`.env` for server/dev; `.env.client` for bundled clients)
     dotenv::dotenv().ok();
-    
+    dotenv::from_filename(".env.client").ok();
+
     // Setup tracing with file output (since terminal is used for UI)
-    let log_file = std::fs::File::create("/tmp/ext_analyzer.log").ok();
+    let log_path = resolve_log_path(std::env::var_os("EXT_ANALYZER_LOG"));
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let log_file = std::fs::File::create(&log_path).ok();
     if let Some(file) = log_file {
         let file_layer = fmt::layer()
             .with_writer(file)
@@ -395,26 +447,52 @@ async fn run_app(
                     AppEvent::OpenKittyTab(mv2_path, mv3_path) => {
                         // Spawn on blocking thread to avoid blocking the async runtime
                         let tx_clone = app.tx.clone();
-                        tracing::info!("Opening kitty tab for {:?} and {:?}", mv2_path, mv3_path);
+                        tracing::info!("Opening folders for {:?} and {:?}", mv2_path, mv3_path);
                         tokio::task::spawn_blocking(move || {
-                            tracing::info!("Inside spawn_blocking for kitty");
-                            match kitty::check_kitty_availability() {
+                            let kitty_result = match kitty::check_kitty_availability() {
                                 Ok(kitty_remote) => {
                                     tracing::info!("Kitty remote available, opening folders");
-                                    match kitty_remote.open_extension_folders(&mv2_path, &mv3_path) {
-                                        Ok(()) => {
-                                            tracing::info!("Kitty tab opened successfully");
+                                    kitty_remote
+                                        .open_extension_folders(&mv2_path, &mv3_path)
+                                        .map(|()| "kitty".to_string())
+                                }
+                                Err(e) => Err(kitty::KittyError::CommandFailed(e)),
+                            };
+
+                            match kitty_result {
+                                Ok(_) => {
+                                    tracing::info!("Opened extension folders in kitty");
+                                    let _ = tx_clone.send(AppEvent::KittyTabOpened);
+                                }
+                                Err(kitty_err) => {
+                                    tracing::warn!(
+                                        "Kitty opening unavailable/failed ({}), trying fallback",
+                                        kitty_err
+                                    );
+                                    match kitty::open_extension_folders_fallback(
+                                        &mv2_path, &mv3_path,
+                                    ) {
+                                        Ok(method) => {
+                                            tracing::info!(
+                                                "Opened extension folders with fallback: {}",
+                                                method
+                                            );
                                             let _ = tx_clone.send(AppEvent::KittyTabOpened);
                                         }
-                                        Err(e) => {
-                                            tracing::error!("Kitty tab error: {}", e);
-                                            let _ = tx_clone.send(AppEvent::KittyTabError(e.to_string()));
+                                        Err(fallback_err) => {
+                                            tracing::error!(
+                                                "Failed to open extension folders: kitty={}, fallback={}",
+                                                kitty_err,
+                                                fallback_err
+                                            );
+                                            let _ = tx_clone.send(AppEvent::KittyTabError(
+                                                format!(
+                                                    "{} (fallback also failed: {})",
+                                                    kitty_err, fallback_err
+                                                ),
+                                            ));
                                         }
                                     }
-                                }
-                                Err(e) => {
-                                    tracing::error!("Kitty not available: {}", e);
-                                    let _ = tx_clone.send(AppEvent::KittyTabError(e));
                                 }
                             }
                         });
@@ -652,3 +730,26 @@ async fn handle_binary_extension_data(
     }
 }
 
+
+#[cfg(test)]
+mod cli_tests {
+    use super::*;
+
+    #[test]
+    fn log_path_uses_env_override() {
+        let path = resolve_log_path(Some(std::ffi::OsString::from("/custom/dir/ext.log")));
+        assert_eq!(path, std::path::PathBuf::from("/custom/dir/ext.log"));
+    }
+
+    #[test]
+    fn log_path_defaults_to_temp_dir() {
+        let path = resolve_log_path(None);
+        assert_eq!(path, std::env::temp_dir().join("ext_analyzer.log"));
+    }
+
+    #[test]
+    fn empty_log_env_falls_back_to_temp_dir() {
+        let path = resolve_log_path(Some(std::ffi::OsString::from("")));
+        assert_eq!(path, std::env::temp_dir().join("ext_analyzer.log"));
+    }
+}

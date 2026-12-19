@@ -1345,7 +1345,7 @@ impl App {
         }
         self.state.messages.push(Message {
             msg_type: MessageType::System,
-            content: "✓ Opened extension folders in kitty".to_string(),
+            content: "✓ Opened extension folders".to_string(),
             timestamp: chrono::Utc::now(),
         });
     }
@@ -1357,7 +1357,7 @@ impl App {
         }
         self.state.messages.push(Message {
             msg_type: MessageType::System,
-            content: format!("✗ Failed to open kitty tab: {}", error),
+            content: format!("✗ Failed to open extension folders: {}", error),
             timestamp: chrono::Utc::now(),
         });
     }
