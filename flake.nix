@@ -51,6 +51,7 @@
             ollama
             bat
             sshpass
+            tart
             docker
             docker-compose
                         python3
