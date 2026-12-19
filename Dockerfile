@@ -37,7 +37,7 @@ COPY prettier.config.js ./
 COPY migrator/ ./migrator/
 
 # Create directories that the application expects
-RUN mkdir -p logs output cws
+RUN mkdir -p logs output cws /home/migrator_user/.config/github-copilot
 
 # Switch back to migrator_user
 USER migrator_user

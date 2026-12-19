@@ -4,11 +4,16 @@ set -e
 
 # Parse lightweight CLI args when the script is executed directly
 PRINT_EXPORTS=0
+SKIP_DOCKER=0
 EXPORT_SHELL=""
 for arg in "$@"; do
 	case "$arg" in
 	--print-exports)
 		PRINT_EXPORTS=1
+		shift || true
+		;;
+	--skip-docker)
+		SKIP_DOCKER=1
 		shift || true
 		;;
 	--shell=*)
@@ -37,14 +42,16 @@ check_docker_running() {
 
 # Function to start Docker on macOS using OrbStack
 start_docker_macos() {
-	echo "Starting OrbStack..."
+	echo "Starting Docker..."
 
 	if command -v orb >/dev/null 2>&1; then
 		orb start
 	elif [ -d "/Applications/OrbStack.app" ]; then
 		open -a "/Applications/OrbStack.app"
+	elif [ -d "/Applications/Docker.app" ]; then
+		open -a "Docker"
 	else
-		echo "Error: OrbStack not found. Install from: https://orbstack.dev/"
+		echo "Error: Docker Desktop or OrbStack not found. Install one of them first."
 		exit 1
 	fi
 
@@ -58,7 +65,7 @@ start_docker_macos() {
 	done
 
 	if ! check_docker_running; then
-		echo "Error: OrbStack failed to start"
+		echo "Error: Docker failed to start"
 		exit 1
 	fi
 }
@@ -132,14 +139,36 @@ list_puppeteer_browsers() {
 	fi
 
 	if [[ "${VERBOSE:-0}" -eq 1 ]]; then
-		echo "Running: npx @puppeteer/browsers list"
+		echo "Running: npx --yes @puppeteer/browsers list"
 	fi
-	if ! npx @puppeteer/browsers list; then
+	if ! npx --yes @puppeteer/browsers list; then
 		if [[ "${VERBOSE:-0}" -eq 1 ]]; then
-			echo "Failed to run 'npx @puppeteer/browsers list'"
+			echo "Failed to run 'npx --yes @puppeteer/browsers list'"
 		fi
 		return 1
 	fi
+}
+
+# Resolve a Puppeteer browser version directory to the actual executable when possible
+resolve_chrome_executable_bash() {
+	local base="$1"
+	if [ -f "$base" ]; then
+		printf '%s' "$base"
+		return 0
+	fi
+	local rel
+	for rel in \
+		"chrome-mac-arm64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+		"chrome-mac-x64/Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+		"Google Chrome for Testing.app/Contents/MacOS/Google Chrome for Testing" \
+		"chrome-linux64/chrome" \
+		"chrome-linux/chrome"; do
+		if [ -x "$base/$rel" ]; then
+			printf '%s' "$base/$rel"
+			return 0
+		fi
+	done
+	printf '%s' "$base"
 }
 
 configure_puppeteer_chromes() {
@@ -157,7 +186,7 @@ configure_puppeteer_chromes() {
 	vars=("CHROME_OLD" "CHROME_LATESTS")
 
 	# Get current list once
-	output=$(npx @puppeteer/browsers list 2>/dev/null || true)
+	output=$(npx --yes @puppeteer/browsers list 2>/dev/null || true)
 
 	for i in "${!versions[@]}"; do
 		ver="${versions[i]}"
@@ -166,6 +195,7 @@ configure_puppeteer_chromes() {
 		path=$(echo "$output" | sed -nE "s#^(${ver}) \([^)]*\) (.+)#\2#p" | head -n1)
 
 		if [[ -n "$path" ]]; then
+			path="$(resolve_chrome_executable_bash "$path")"
 			eval "export ${varname}='${path}'"
 			if [[ "${VERBOSE:-0}" -eq 1 ]]; then
 				echo "Found ${ver}: ${path} (exported ${varname})"
@@ -177,7 +207,7 @@ configure_puppeteer_chromes() {
 		if [[ "${VERBOSE:-0}" -eq 1 ]]; then
 			echo "${ver} not found, installing via npx @puppeteer/browsers install ${ver}..."
 		fi
-		if ! npx @puppeteer/browsers install "${ver}"; then
+		if ! npx --yes @puppeteer/browsers install "${ver}"; then
 			if [[ "${VERBOSE:-0}" -eq 1 ]]; then
 				echo "Failed to install ${ver}"
 			fi
@@ -185,9 +215,10 @@ configure_puppeteer_chromes() {
 		fi
 
 		# Refresh list and extract path again
-		output=$(npx @puppeteer/browsers list 2>/dev/null || true)
+		output=$(npx --yes @puppeteer/browsers list 2>/dev/null || true)
 		path=$(echo "$output" | sed -nE "s#^(${ver}) \([^)]*\) (.+)#\2#p" | head -n1)
 		if [[ -n "$path" ]]; then
+			path="$(resolve_chrome_executable_bash "$path")"
 			eval "export ${varname}='${path}'"
 			if [[ "${VERBOSE:-0}" -eq 1 ]]; then
 				echo "Installed ${ver} and exported ${varname}=${path}"
@@ -200,14 +231,22 @@ configure_puppeteer_chromes() {
 	done
 }
 
+compose() {
+	if command -v docker-compose >/dev/null 2>&1; then
+		docker-compose "$@"
+	else
+		docker compose "$@"
+	fi
+}
+
 start_db() {
 	# Check if mongodb container is already running
-	if docker-compose ps mongodb | grep -q "Up"; then
+	if compose ps mongodb 2>/dev/null | grep -q "Up"; then
 		return 0
 	fi
 
 	echo "Starting MongoDB..."
-	docker-compose up -d mongodb
+	compose up -d mongodb
 }
 
 # Helper to print exports for the current shell
@@ -217,21 +256,25 @@ print_exports() {
 	# Now print the env vars if set (only the lines themselves)
 	if [[ "${EXPORT_SHELL}" == "fish" ]]; then
 		# fish uses 'set -x VAR value'
-		[[ -n "${CHROME_OLD:-}" ]] && printf 'set -x CHROME_138 %s\n' "${CHROME_138}"
+		[[ -n "${CHROME_OLD:-}" ]] && printf 'set -x CHROME_OLD %s\n' "${CHROME_OLD}"
 		[[ -n "${CHROME_LATESTS:-}" ]] && printf 'set -x CHROME_LATESTS %s\n' "${CHROME_LATESTS}"
 	else
 		# bash/zsh: print export lines
-		[[ -n "${CHROME_OLD:-}" ]] && printf 'export CHROME_138="%s"\n' "${CHROME_138}"
+		[[ -n "${CHROME_OLD:-}" ]] && printf 'export CHROME_OLD="%s"\n' "${CHROME_OLD}"
 		[[ -n "${CHROME_LATESTS:-}" ]] && printf 'export CHROME_LATESTS="%s"\n' "${CHROME_LATESTS}"
 	fi
 }
 
 # Main execution
 main() {
-	ensure_docker
+	if [ "$SKIP_DOCKER" -eq 0 ]; then
+		ensure_docker
+	fi
 	# Configure Puppeteer-managed Chrome binaries (may require Node.js/npx)
 	configure_puppeteer_chromes || true
-	start_db
+	if [ "$SKIP_DOCKER" -eq 0 ]; then
+		start_db
+	fi
 }
 
 # Run either print mode or main when script executed directly

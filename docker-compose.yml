@@ -9,7 +9,7 @@ services:
         container_name: migrator-server
         restart: unless-stopped
         ports:
-            - '8080:8080'
+            - '127.0.0.1:8080:8080'
         env_file:
             - .env
         environment:
@@ -19,18 +19,20 @@ services:
             - CWS_DIR=/app/cws
             - LOG_LEVEL=error
             # Memory settings for Node.js - must match deploy.resources.limits.memory
-            - NODE_OPTIONS=--max-old-space-size=28672 --max-semi-space-size=512 --expose-gc
+            - NODE_OPTIONS=--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE:-28672} --max-semi-space-size=512 --expose-gc
         deploy:
             resources:
                 limits:
-                    memory: 32G
+                    memory: ${MIGRATOR_MEMORY_LIMIT:-32G}
                 reservations:
-                    memory: 8G
+                    memory: ${MIGRATOR_MEMORY_RESERVATION:-8G}
         volumes:
             - ./logs:/app/logs
             - ${INPUT_DIR:-./extensions}:/app/extensions:ro
             - ${OUTPUT_DIR:-./output}:/app/output
             - ${CWS_DIR:-./cws}:/app/cws
+            # Persist GitHub Copilot auth so container recreation does not require re-auth
+            - copilot_config:/home/migrator_user/.config/github-copilot
         depends_on:
             - mongodb
         networks:
@@ -54,6 +56,7 @@ services:
 
 volumes:
     mongodb_data:
+    copilot_config:
 
 networks:
     migrator-network:

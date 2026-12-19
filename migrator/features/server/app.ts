@@ -61,6 +61,7 @@ export class MigrationServer {
     };
     private connectedClients: Set<WebSocket> = new Set();
     private llmInitialized: boolean = false;
+    private llmInitPromise: Promise<void> | null = null;
 
     // Memory management: connection timeouts and periodic cleanup
     private readonly connectionTimeout = 5 * 60 * 1000; // 5 minutes inactivity timeout
@@ -171,6 +172,32 @@ export class MigrationServer {
         };
     }
 
+    /**
+     * Initialize the LLM service in the background.
+     * Keeps LLM enabled while avoiding blocking WebSocket/DB functionality on
+     * GitHub Copilot auth or network delays.
+     */
+    private startLlmInitialization(): void {
+        if (this.llmInitPromise) return;
+        // Avoid starting the interactive GitHub device flow during Jest runs
+        // (LLM remains enabled in normal server runs).
+        if (process.env.NODE_ENV === 'test') {
+            return;
+        }
+        this.llmInitPromise = (async () => {
+            try {
+                console.log('Initializing LLM service...');
+                await llmManager.getService();
+                this.llmInitialized = true;
+                console.log('✓ LLM service initialized and ready');
+            } catch (error) {
+                console.error('Failed to initialize LLM service:', error);
+                console.log('LLM description generation will not be available');
+                this.llmInitialized = false;
+            }
+        })();
+    }
+
     // Get current database status
     private getDatabaseStatus(): string {
         if (!Database.shared.client || !Database.shared.database) {
@@ -183,17 +210,10 @@ export class MigrationServer {
     async start(): Promise<void> {
         console.log('Starting WebSocket server on port 8080...');
 
-        // Initialize LLM manager and SSH tunnel at startup
-        try {
-            console.log('Initializing LLM service...');
-            await llmManager.getService();
-            this.llmInitialized = true;
-            console.log('✓ LLM service initialized and ready');
-        } catch (error) {
-            console.error('Failed to initialize LLM service:', error);
-            console.log('LLM description generation will not be available');
-            this.llmInitialized = false;
-        }
+        // Start LLM initialization in the background so that non-LLM features
+        // (extension listing/downloads, report submission, etc.) are available
+        // immediately even if GitHub auth/initialization takes a while.
+        this.startLlmInitialization();
 
         // Start periodic cleanup for memory management
         this.cleanupInterval = setInterval(() => this.periodicCleanup(), this.cleanupIntervalMs);
@@ -1129,7 +1149,7 @@ export class MigrationServer {
             if (!this.llmInitialized) {
                 console.log(`[LLM] Service not initialized, sending error`);
                 ws.send(
-                    `LLM_DESCRIPTION_ERROR:${extensionId}:LLM service not initialized. Check server logs for details.`
+                    `LLM_DESCRIPTION_ERROR:${extensionId}:LLM service is still initializing or unavailable. Check server logs for auth details.`
                 );
                 return;
             }
@@ -1233,7 +1253,7 @@ export class MigrationServer {
             if (!this.llmInitialized) {
                 console.log(`[LLM Fixer] Service not initialized, sending error`);
                 ws.send(
-                    `FIX_EXTENSION_ERROR:${extensionId}:LLM service not initialized. Check server logs for details.`
+                    `FIX_EXTENSION_ERROR:${extensionId}:LLM service is still initializing or unavailable. Check server logs for auth details.`
                 );
                 return;
             }
