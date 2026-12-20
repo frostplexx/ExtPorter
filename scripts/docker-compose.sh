@@ -14,8 +14,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(dirname "$SCRIPT_DIR")"
 
 for dir in logs output cws extensions; do
-    mkdir -p "$PROJECT_ROOT/$dir"
-    chmod 755 "$PROJECT_ROOT/$dir"
+    mkdir -p "$PROJECT_ROOT/$dir" 2>/dev/null || true
+    chmod 755 "$PROJECT_ROOT/$dir" 2>/dev/null || true
 done
 
 echo "Created/verified directories: logs, output, cws, extensions"
