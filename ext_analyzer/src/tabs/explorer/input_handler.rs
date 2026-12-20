@@ -122,25 +122,29 @@ pub fn handle_input(
         KeyCode::Down => {
             if *selected_index < filtered_count.saturating_sub(1) {
                 *selected_index += 1;
+            }
 
-                // If we're near the end of loaded extensions, request the next page from server
-                let current_loaded = state.extensions.len();
-                if *selected_index + 5 >= current_loaded {
-                    // Request next page only if more pages may exist
-                    let next_page = (current_loaded / 100) as usize; // pageSize is 100
-                    let params = build_params(next_page, 100, search_query, sort_by, state);
-                    let query = serde_json::json!({
-                        "type": "db_query",
-                        "id": "get_extensions",
-                        "method": "getExtensionsWithStats",
-                        "params": params
-                    });
-                    // Show loading indicator
-                    state.loading_extensions = true;
-                    let _ = tx.send(crate::types::AppEvent::SendWebSocketMessage(
-                        query.to_string(),
-                    ));
-                }
+            // If we're near the end of loaded extensions, request the next page from server.
+            // Guard with loading_extensions/current_page so holding Down does not fire
+            // duplicate page requests and append the same page multiple times.
+            let current_loaded = state.extensions.len();
+            if !state.loading_extensions
+                && *selected_index + 5 >= current_loaded
+                && state.current_page + 1 < state.total_pages
+            {
+                let next_page = state.current_page + 1;
+                let page_size = if state.page_size > 0 { state.page_size } else { 100 };
+                let params = build_params(next_page, page_size, search_query, sort_by, state);
+                let query = serde_json::json!({
+                    "type": "db_query",
+                    "id": "get_extensions",
+                    "method": "getExtensionsWithStats",
+                    "params": params
+                });
+                state.loading_extensions = true;
+                let _ = tx.send(crate::types::AppEvent::SendWebSocketMessage(
+                    query.to_string(),
+                ));
             }
         }
         KeyCode::PageUp => {

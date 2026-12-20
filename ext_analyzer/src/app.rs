@@ -366,11 +366,29 @@ impl App {
                                     let total_pages = data.total_pages.unwrap_or(1);
 
                                     if page == 0 {
-                                        // First page => replace
-                                        self.state.extensions = data.extensions;
+                                        // First page => replace (dedupe defensively)
+                                        let mut seen = HashSet::new();
+                                        self.state.extensions = data
+                                            .extensions
+                                            .into_iter()
+                                            .filter(|ext| seen.insert(ext.get_id()))
+                                            .collect();
+                                    } else if page <= self.state.current_page {
+                                        // Ignore duplicate/stale page responses (e.g. repeated
+                                        // requests before the previous page finished loading)
                                     } else {
-                                        // Append subsequent pages
-                                        self.state.extensions.extend(data.extensions);
+                                        // Append only extensions we do not already have
+                                        let mut seen: HashSet<String> = self
+                                            .state
+                                            .extensions
+                                            .iter()
+                                            .map(|ext| ext.get_id())
+                                            .collect();
+                                        for ext in data.extensions {
+                                            if seen.insert(ext.get_id()) {
+                                                self.state.extensions.push(ext);
+                                            }
+                                        }
                                     }
 
                                     self.state.extension_stats = data.stats;
