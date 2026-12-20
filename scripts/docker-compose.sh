@@ -20,11 +20,11 @@ done
 
 echo "Created/verified directories: logs, output, cws, extensions"
 
-if command -v docker-compose >/dev/null 2>&1; then
-    exec env UID="$CURRENT_UID" GID="$CURRENT_GID" docker-compose "$@"
-elif command -v docker >/dev/null 2>&1; then
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
     exec env UID="$CURRENT_UID" GID="$CURRENT_GID" docker compose "$@"
+elif command -v docker-compose >/dev/null 2>&1; then
+    exec env UID="$CURRENT_UID" GID="$CURRENT_GID" docker-compose "$@"
 else
-    echo "Error: neither 'docker-compose' nor 'docker compose' is available" >&2
+    echo "Error: neither 'docker compose' nor 'docker-compose' is available" >&2
     exit 1
 fi
