@@ -749,23 +749,25 @@ export class Database {
     /**
      * Get all extensions from the database
      */
-    async getAllExtensions() {
-        return this.find(Collections.EXTENSIONS);
+    async getAllExtensions(allowedIds?: string[] | null) {
+        const filter = allowedIds ? { id: { $in: allowedIds } } : {};
+        return this.find(Collections.EXTENSIONS, filter);
     }
 
     /**
      * Get all extensions with statistics, pre-sorted by interestingness
      */
-    async getExtensionsWithStats() {
+    async getExtensionsWithStats(allowedIds?: string[] | null) {
         // Backwards-compatible full response (kept for callers that expect entire list)
         return this.enqueueOperation(async () => {
             if (!this.database) throw new Error('Database not initialized');
 
             const extensionsCollection = this.database.collection(Collections.EXTENSIONS);
+            const extensionFilter = allowedIds ? { id: { $in: allowedIds } } : {};
 
             // Fetch all extensions sorted by interestingness (descending, nulls last)
             const extensions = await extensionsCollection
-                .find({})
+                .find(extensionFilter)
                 .sort({ interestingness_score: -1 })
                 .toArray();
 
@@ -806,7 +808,8 @@ export class Database {
         pageSize: number = 100,
         search: string | null = null,
         sort: string | null = null,
-        seed: string | null = null
+        seed: string | null = null,
+        allowedIds?: string[] | null
     ) {
         return this.enqueueOperation(async () => {
             if (!this.database) throw new Error('Database not initialized');
@@ -815,19 +818,30 @@ export class Database {
 
             const skip = Math.max(0, page) * Math.max(1, pageSize);
 
-            // Build filter for optional search
-            let filter: any = {};
+            // Build filter for optional allowlist and search
+            const clauses: any[] = [];
+            if (allowedIds) {
+                clauses.push({ id: { $in: allowedIds } });
+            }
             if (search && typeof search === 'string' && search.trim().length > 0) {
                 const regex = { $regex: search, $options: 'i' };
-                filter = {
+                clauses.push({
                     $or: [
                         { name: regex },
                         { id: regex },
                         { mv2_extension_id: regex },
                         { mv3_extension_id: regex },
                     ],
-                };
+                });
             }
+            const filter: any =
+                clauses.length === 0
+                    ? {}
+                    : clauses.length === 1
+                      ? clauses[0]
+                      : { $and: clauses };
+            const withFilter = (extra: any) =>
+                Object.keys(filter).length === 0 ? extra : { $and: [filter, extra] };
 
             // Fetch page of extensions with requested sort
             let extensionsPage: any[] = [];
@@ -963,17 +977,19 @@ export class Database {
                 return copy;
             });
 
-            // Compute global statistics efficiently using aggregation/counts
-            const total = await extensionsCollection.countDocuments();
-            const with_mv3 = await extensionsCollection.countDocuments({
-                mv3_extension_id: { $ne: null },
-            });
-            const failed = await extensionsCollection.countDocuments({ tags: 'migration-failed' });
+            // Compute statistics efficiently using aggregation/counts (respecting filters)
+            const total = await extensionsCollection.countDocuments(filter);
+            const with_mv3 = await extensionsCollection.countDocuments(
+                withFilter({ mv3_extension_id: { $ne: null } })
+            );
+            const failed = await extensionsCollection.countDocuments(
+                withFilter({ tags: 'migration-failed' })
+            );
 
             // Average interestingness score (aggregation)
             const avgResult = await extensionsCollection
                 .aggregate([
-                    { $match: { interestingness_score: { $type: 'number' } } },
+                    { $match: withFilter({ interestingness_score: { $type: 'number' } }) },
                     { $group: { _id: null, avg_score: { $avg: '$interestingness_score' } } },
                 ])
                 .toArray();
@@ -1067,8 +1083,9 @@ export class Database {
     /**
      * Get all reports from the database
      */
-    async getAllReports() {
-        return this.find(Collections.REPORTS);
+    async getAllReports(allowedIds?: string[] | null) {
+        const filter = allowedIds ? { extension_id: { $in: allowedIds } } : {};
+        return this.find(Collections.REPORTS, filter);
     }
 
     /**

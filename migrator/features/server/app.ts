@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { spawn, ChildProcess } from 'child_process';
 import { Database } from '../database/db_manager';
 import { llmManager, buildChatMessagesFromFile } from '../llm/index.js';
+import { getAllowedExtensionIds, isExtensionAllowed, loadEvaluationAllowlist } from '../evaluation/allowlist.js';
 import * as path from 'path';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -209,6 +210,16 @@ export class MigrationServer {
     // Start the WebSocket server
     async start(): Promise<void> {
         console.log('Starting WebSocket server on port 8080...');
+
+        // Load optional evaluation extension filter (fails closed if misconfigured)
+        const evaluationAllowlist = loadEvaluationAllowlist();
+        if (evaluationAllowlist) {
+            console.log(
+                `Evaluation extension filter enabled (${evaluationAllowlist.size} allowlisted extensions)`
+            );
+        } else {
+            console.log('Evaluation extension filter disabled (all extensions visible)');
+        }
 
         // Start LLM initialization in the background so that non-LLM features
         // (extension listing/downloads, report submission, etc.) are available
@@ -887,11 +898,12 @@ export class MigrationServer {
 
         try {
             let result: any;
+            const allowedIds = getAllowedExtensionIds();
 
             switch (method) {
                 case 'getExtensions':
-                    // Fetch all extensions from database
-                    result = await Database.shared.getAllExtensions();
+                    // Fetch all extensions from database (filtered to evaluation set when enabled)
+                    result = await Database.shared.getAllExtensions(allowedIds);
                     break;
 
                 case 'getExtensionsWithStats':
@@ -919,7 +931,7 @@ export class MigrationServer {
                                 );
                             }
 
-                            result = await Database.shared.getExtensionsWithStats();
+                            result = await Database.shared.getExtensionsWithStats(allowedIds);
                         } else {
                             // Default: return a single page with metadata and optional search, sort and seed
                             result = await Database.shared.getExtensionsPageWithStats(
@@ -927,7 +939,8 @@ export class MigrationServer {
                                 pageSize,
                                 search,
                                 sort,
-                                seed
+                                seed,
+                                allowedIds
                             );
                         }
                     }
@@ -936,6 +949,9 @@ export class MigrationServer {
                 case 'findExtension':
                     // Find a specific extension by filter
                     result = await Database.shared.findExtension(params.filter || {});
+                    if (result && !isExtensionAllowed((result as any).id)) {
+                        result = null;
+                    }
                     break;
 
                 case 'getCollections':
@@ -966,6 +982,9 @@ export class MigrationServer {
                     break;
 
                 case 'createReport': {
+                    if (!isExtensionAllowed(params.extension_id)) {
+                        throw new Error('Extension is not part of the evaluation set');
+                    }
                     // Create a new report with all fields from params
                     const report = {
                         id: params.id || `report_${Date.now()}_${params.extension_id}`,
@@ -981,27 +1000,49 @@ export class MigrationServer {
                 }
 
                 case 'getAllReports':
-                    result = await Database.shared.getAllReports();
+                    result = await Database.shared.getAllReports(allowedIds);
                     break;
 
                 case 'getReportByExtensionId':
+                    if (!isExtensionAllowed(params.extension_id)) {
+                        throw new Error('Extension is not part of the evaluation set');
+                    }
                     result = await Database.shared.getReportByExtensionId(params.extension_id);
                     break;
 
                 case 'updateReportTested':
+                    if (!isExtensionAllowed(params.extension_id)) {
+                        throw new Error('Extension is not part of the evaluation set');
+                    }
                     result = await Database.shared.updateReportTested(
                         params.extension_id,
                         params.tested
                     );
                     break;
 
-                case 'updateReport':
+                case 'updateReport': {
+                    if (
+                        params.extension_id !== undefined &&
+                        !isExtensionAllowed(params.extension_id)
+                    ) {
+                        throw new Error('Extension is not part of the evaluation set');
+                    }
+                    const existing = await Database.shared.getReportById(params.id);
+                    if (existing && !isExtensionAllowed((existing as any).extension_id)) {
+                        throw new Error('Report is not part of the evaluation set');
+                    }
                     result = await Database.shared.updateReport(params.id, params);
                     break;
+                }
 
-                case 'deleteReport':
+                case 'deleteReport': {
+                    const existing = await Database.shared.getReportById(params.id);
+                    if (existing && !isExtensionAllowed((existing as any).extension_id)) {
+                        throw new Error('Report is not part of the evaluation set');
+                    }
                     result = await Database.shared.deleteReport(params.id);
                     break;
+                }
 
                 case 'resetReports': {
                     if (params?.confirmation !== 'Yes do as I say') {
@@ -1011,9 +1052,14 @@ export class MigrationServer {
                     break;
                 }
 
-                case 'getReportById':
-                    result = await Database.shared.getReportById(params.id);
+                case 'getReportById': {
+                    const report = await Database.shared.getReportById(params.id);
+                    if (report && !isExtensionAllowed((report as any).extension_id)) {
+                        throw new Error('Report is not part of the evaluation set');
+                    }
+                    result = report;
                     break;
+                }
 
                 default:
                     throw new Error(`Unknown database method: ${method}`);
@@ -1065,6 +1111,10 @@ export class MigrationServer {
 
             // Validate that extension has required paths
             const ext = extensionDoc as any;
+            if (!isExtensionAllowed(ext.id)) {
+                ws.send(`ERROR: Extension ${ext.name} is not part of the evaluation set`);
+                return;
+            }
             if (!ext.manifest_v2_path) {
                 ws.send(`ERROR: Extension ${ext.name} is missing manifest_v2_path`);
                 return;
@@ -1178,6 +1228,12 @@ export class MigrationServer {
             }
 
             const ext = extensionDoc as any;
+            if (!isExtensionAllowed(ext.id)) {
+                ws.send(
+                    `LLM_DESCRIPTION_ERROR:${extensionId}:Extension is not part of the evaluation set`
+                );
+                return;
+            }
             console.log(`[LLM] Found extension: ${ext.name}`);
             ws.send(`Generating LLM description for: ${ext.name}...`);
 
@@ -1294,6 +1350,12 @@ export class MigrationServer {
             }
 
             const ext = extensionDoc as any;
+            if (!isExtensionAllowed(ext.id)) {
+                ws.send(
+                    `FIX_EXTENSION_ERROR:${extensionId}:Extension is not part of the evaluation set`
+                );
+                return;
+            }
             console.log(`[LLM Fixer] Found extension: ${ext.name}`);
             ws.send(`Starting LLM-powered fix for: ${ext.name}...`);
 
@@ -1386,6 +1448,12 @@ export class MigrationServer {
             }
 
             const ext = extensionDoc as any;
+            if (!isExtensionAllowed(ext.id)) {
+                ws.send(
+                    `DOWNLOAD_EXTENSION_ERROR:${extensionId}:Extension is not part of the evaluation set`
+                );
+                return;
+            }
 
             // Validate paths
             if (!ext.manifest_v2_path) {
