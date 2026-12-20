@@ -253,9 +253,11 @@ self_update_if_installed() {
 
     mkdir -p "$TMP_DIR" 2>/dev/null || return 0
     local tmp="$TMP_DIR/setup.sh.update.$$"
-    local url="https://raw.githubusercontent.com/${EXTPORTER_REPO}/main/setup.sh"
+    local url="https://github.com/${EXTPORTER_REPO}/raw/refs/heads/main/setup.sh?t=$(date +%s)"
     if curl_fetch "$tmp" "$url" 2>/dev/null; then
-        if [ "$(head -n 1 "$tmp" 2>/dev/null)" = "#!/usr/bin/env bash" ] && grep -q "EXTPORTER_REPO" "$tmp" 2>/dev/null; then
+        if [ "$(head -n 1 "$tmp" 2>/dev/null)" = "#!/usr/bin/env bash" ] \
+            && grep -q "EXTPORTER_REPO" "$tmp" 2>/dev/null \
+            && grep -q "self_update_if_installed" "$tmp" 2>/dev/null; then
             if ! cmp -s "$tmp" "$self_abs"; then
                 chmod +x "$tmp"
                 mv "$tmp" "$self_abs"
