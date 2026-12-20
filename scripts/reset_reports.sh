@@ -65,6 +65,12 @@ if [ -n "$URI" ]; then
     command -v mongosh >/dev/null 2>&1 || die "mongosh not found in PATH (needed with --uri)"
 else
     command -v docker >/dev/null 2>&1 || die "docker not found in PATH (or pass --uri)"
+    if [ "$CONTAINER" = "migrator-mongodb" ] && ! docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q '^true$'; then
+        DETECTED_CONTAINER="$(docker ps --filter label=com.docker.compose.service=mongodb --format '{{.Names}}' 2>/dev/null | head -n 1)"
+        if [ -n "$DETECTED_CONTAINER" ]; then
+            CONTAINER="$DETECTED_CONTAINER"
+        fi
+    fi
     docker inspect -f '{{.State.Running}}' "$CONTAINER" 2>/dev/null | grep -q '^true$' \
         || die "MongoDB container '$CONTAINER' is not running. Start it with ./scripts/docker-compose.sh up -d mongodb"
 fi
