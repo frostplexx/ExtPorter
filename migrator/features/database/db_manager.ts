@@ -1122,6 +1122,19 @@ export class Database {
     }
 
     /**
+     * Delete all testing reports (used for resetting evaluation state).
+     */
+    async resetReports(): Promise<{ deletedCount: number }> {
+        return this.enqueueOperation(async () => {
+            if (!this.database) throw new Error('Database not initialized');
+            const result = await this.database
+                .collection(Collections.REPORTS)
+                .deleteMany({});
+            return { deletedCount: result.deletedCount ?? 0 };
+        });
+    }
+
+    /**
      * Get a report by its ID
      */
     async getReportById(reportId: string) {

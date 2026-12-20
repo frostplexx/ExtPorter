@@ -6,7 +6,7 @@ use tokio_tungstenite::{connect_async, tungstenite::Message};
 
 use crate::types::AppEvent;
 
-fn get_ws_url() -> String {
+pub fn get_ws_url() -> String {
     std::env::var("WS_URL").unwrap_or_else(|_| "ws://localhost:8080".to_string())
 }
 

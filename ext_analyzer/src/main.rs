@@ -42,7 +42,8 @@ fn print_help() {
          Usage: ext_analyzer [OPTIONS]\n\n\
          Options:\n  \
            --version, -V   Print version and exit\n  \
-           --help, -h      Print this help and exit\n\n\
+           --help, -h      Print this help and exit\n  \
+           --reset-reports Delete all server testing reports (requires confirmation phrase)\n\n\
          Environment:\n  \
            WS_URL             WebSocket server URL (default: ws://localhost:8080)\n  \
            CHROME_OLD         Path to an executable or Chrome version directory for MV2\n  \
@@ -50,6 +51,90 @@ fn print_help() {
            EXT_ANALYZER_LOG   Path to the log file (default: <temp-dir>/ext_analyzer.log)",
         env!("CARGO_PKG_VERSION")
     );
+}
+
+fn is_reset_confirmation(line: &str) -> bool {
+    line.trim_end_matches(['\r', '\n']) == "Yes do as I say"
+}
+
+async fn reset_reports_cli() -> Result<()> {
+    use futures_util::{SinkExt, StreamExt};
+    use std::io::Write;
+    use tokio_tungstenite::{connect_async, tungstenite::Message};
+
+    let ws_url = websocket::get_ws_url();
+    println!(
+        "WARNING: This will permanently delete ALL reports from the ExtPorter server at {}.",
+        ws_url
+    );
+    println!("Type exactly 'Yes do as I say' to continue.");
+    print!("> ");
+    std::io::stdout().flush()?;
+
+    let mut input = String::new();
+    std::io::stdin().read_line(&mut input)?;
+    if !is_reset_confirmation(&input) {
+        println!("Aborted: confirmation did not match.");
+        std::process::exit(1);
+    }
+
+    let (stream, _) = connect_async(&ws_url).await.map_err(|e| {
+        anyhow::anyhow!(
+            "Failed to connect to ExtPorter server at {}: {}. Is the SSH tunnel running?",
+            ws_url,
+            e
+        )
+    })?;
+    let (mut write, mut read) = stream.split();
+
+    let request = serde_json::json!({
+        "type": "db_query",
+        "id": "reset_reports",
+        "method": "resetReports",
+        "params": { "confirmation": "Yes do as I say" }
+    });
+    write
+        .send(Message::Text(request.to_string().into()))
+        .await
+        .map_err(|e| anyhow::anyhow!("Failed to send reset request: {}", e))?;
+
+    let deadline = tokio::time::Instant::now() + tokio::time::Duration::from_secs(15);
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            anyhow::bail!("Timed out waiting for server response");
+        }
+        match tokio::time::timeout(remaining, read.next()).await {
+            Err(_) => anyhow::bail!("Timed out waiting for server response"),
+            Ok(None) => anyhow::bail!("Server closed connection before responding"),
+            Ok(Some(Err(e))) => return Err(e.into()),
+            Ok(Some(Ok(Message::Text(text)))) => {
+                if let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) {
+                    if value.get("type").and_then(|v| v.as_str()) == Some("db_response")
+                        && value.get("id").and_then(|v| v.as_str()) == Some("reset_reports")
+                    {
+                        if let Some(error) = value.get("error").and_then(|v| v.as_str()) {
+                            anyhow::bail!("Server error: {}", error);
+                        }
+                        let deleted = value
+                            .get("result")
+                            .and_then(|r| r.get("deletedCount"))
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0);
+                        println!(
+                            "✓ Reset reports: deleted {} report document(s) from the server.",
+                            deleted
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+            Ok(Some(Ok(Message::Close(_)))) => {
+                anyhow::bail!("Server closed connection before responding")
+            }
+            Ok(Some(Ok(_))) => {}
+        }
+    }
 }
 
 fn resolve_log_path(value: Option<std::ffi::OsString>) -> std::path::PathBuf {
@@ -61,8 +146,9 @@ fn resolve_log_path(value: Option<std::ffi::OsString>) -> std::path::PathBuf {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
     // Handle CLI flags before initializing the terminal/async services.
-    for arg in std::env::args().skip(1) {
+    for arg in &args {
         match arg.as_str() {
             "--version" | "-V" => {
                 print_version();
@@ -79,6 +165,10 @@ async fn main() -> Result<()> {
     // Load environment variables (`.env` for server/dev; `.env.client` for bundled clients)
     dotenv::dotenv().ok();
     dotenv::from_filename(".env.client").ok();
+
+    if args.iter().any(|arg| arg == "--reset-reports") {
+        return reset_reports_cli().await;
+    }
 
     // Setup tracing with file output (since terminal is used for UI)
     let log_path = resolve_log_path(std::env::var_os("EXT_ANALYZER_LOG"));
@@ -751,5 +841,14 @@ mod cli_tests {
     fn empty_log_env_falls_back_to_temp_dir() {
         let path = resolve_log_path(Some(std::ffi::OsString::from("")));
         assert_eq!(path, std::env::temp_dir().join("ext_analyzer.log"));
+    }
+
+    #[test]
+    fn reset_confirmation_requires_exact_phrase() {
+        assert!(is_reset_confirmation("Yes do as I say\n"));
+        assert!(is_reset_confirmation("Yes do as I say\r\n"));
+        assert!(!is_reset_confirmation("yes do as i say"));
+        assert!(!is_reset_confirmation("Yes do as I say!"));
+        assert!(!is_reset_confirmation(""));
     }
 }

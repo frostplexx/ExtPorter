@@ -15,7 +15,7 @@ set -e
 
 ORIGINAL_ARGS=("$@")
 
-SETUP_VERSION=5
+SETUP_VERSION=6
 
 EXTPORTER_REPO="${EXTPORTER_REPO:-frostplexx/ExtPorter}"
 DEFAULT_DIR="${EXTPORTER_EVAL_DIR:-$HOME/ExtPorterEval}"
@@ -636,6 +636,34 @@ echo ""
 echo "Tunnel closed."
 EOF
 
+    cat > "$INSTALL_DIR/reset-reports.sh" <<'EOF'
+#!/usr/bin/env bash
+set -e
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+CONFIG="$DIR/config.env"
+[ -f "$CONFIG" ] || { echo "Missing config: $CONFIG (re-run setup.sh)" >&2; exit 1; }
+
+set -a
+. "$CONFIG"
+set +a
+
+if [ ! -x "$DIR/bin/ext_analyzer" ]; then
+    echo "Analyzer binary missing: $DIR/bin/ext_analyzer (re-run setup.sh)" >&2
+    exit 1
+fi
+if ! "$DIR/bin/ext_analyzer" --help 2>/dev/null | grep -q -- "--reset-reports"; then
+    echo "Installed analyzer binary does not support --reset-reports. Re-run setup.sh to update it." >&2
+    exit 1
+fi
+
+mkdir -p "$DIR/logs" "$DIR/tmp"
+export TMPDIR="$DIR/tmp"
+export EXT_ANALYZER_LOG="${EXT_ANALYZER_LOG:-$DIR/logs/ext_analyzer.log}"
+cd "$DIR"
+exec "$DIR/bin/ext_analyzer" --reset-reports "$@"
+EOF
+
     cat > "$INSTALL_DIR/uninstall.sh" <<'EOF'
 #!/usr/bin/env bash
 set -e
@@ -734,7 +762,19 @@ deleting this folder (or running ./uninstall.sh).
    requests generated descriptions; the supervisor does not need GitHub auth.
    If descriptions fail, ask the server owner to check server-side LLM auth.
 
-4) Where things are
+4) Resetting server reports (for testing)
+
+   WARNING: This permanently deletes ALL testing reports on the server.
+   The tunnel must be running.
+
+       ./reset-reports.sh
+
+   You must type the exact phrase "Yes do as I say" when prompted. The reset
+   goes through the ExtPorter server; extensions are not modified. For a
+   server-side backup before clearing, use scripts/reset_reports.sh on the
+   server machine.
+
+5) Where things are
 
    config.env       editable client configuration (WS_URL, Chrome paths)
    logs/            analyzer log (logs/ext_analyzer.log)
@@ -743,13 +783,13 @@ deleting this folder (or running ./uninstall.sh).
    chrome/          Chrome for Testing builds
    setup.sh         copy of installer for updates
 
-5) Update / repair
+6) Update / repair
 
    Re-run setup.sh (or ./setup.sh) to update binary/Chrome while preserving
    your config.env. Use ./setup.sh --force to reset config and redownload
    everything. Use ./setup.sh --check to verify the installation.
 
-6) Uninstall
+7) Uninstall
 
        ./uninstall.sh
 
@@ -766,7 +806,7 @@ Troubleshooting:
 - Kitty is optional. Pressing k opens folders in Finder when kitty is missing.
 EOF
 
-    chmod +x "$INSTALL_DIR/run.sh" "$INSTALL_DIR/tunnel.sh" "$INSTALL_DIR/uninstall.sh"
+    chmod +x "$INSTALL_DIR/run.sh" "$INSTALL_DIR/tunnel.sh" "$INSTALL_DIR/reset-reports.sh" "$INSTALL_DIR/uninstall.sh"
 
     if [ -n "$link" ] && [ -f "$link" ]; then
         local dest="$INSTALL_DIR/setup.sh"
@@ -778,7 +818,7 @@ EOF
         fi
     fi
 
-    log "Updated scripts: run.sh, tunnel.sh, uninstall.sh, README.txt, setup.sh"
+    log "Updated scripts: run.sh, tunnel.sh, reset-reports.sh, uninstall.sh, README.txt, setup.sh"
 }
 
 check_installation() {
@@ -814,7 +854,7 @@ check_installation() {
     done
 
     local file
-    for file in config.env run.sh tunnel.sh uninstall.sh README.txt .extporter-eval; do
+    for file in config.env run.sh tunnel.sh reset-reports.sh uninstall.sh README.txt .extporter-eval; do
         if [ ! -e "$INSTALL_DIR/$file" ]; then
             echo "FAIL: missing required file: $INSTALL_DIR/$file" >&2
             failures=$((failures + 1))

@@ -1003,6 +1003,14 @@ export class MigrationServer {
                     result = await Database.shared.deleteReport(params.id);
                     break;
 
+                case 'resetReports': {
+                    if (params?.confirmation !== 'Yes do as I say') {
+                        throw new Error('Reset confirmation did not match');
+                    }
+                    result = await Database.shared.resetReports();
+                    break;
+                }
+
                 case 'getReportById':
                     result = await Database.shared.getReportById(params.id);
                     break;
