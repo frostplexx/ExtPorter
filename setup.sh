@@ -15,6 +15,8 @@ set -e
 
 ORIGINAL_ARGS=("$@")
 
+SETUP_VERSION=5
+
 EXTPORTER_REPO="${EXTPORTER_REPO:-frostplexx/ExtPorter}"
 DEFAULT_DIR="${EXTPORTER_EVAL_DIR:-$HOME/ExtPorterEval}"
 
@@ -258,10 +260,15 @@ self_update_if_installed() {
         if [ "$(head -n 1 "$tmp" 2>/dev/null)" = "#!/usr/bin/env bash" ] \
             && grep -q "EXTPORTER_REPO" "$tmp" 2>/dev/null \
             && grep -q "self_update_if_installed" "$tmp" 2>/dev/null; then
-            if ! cmp -s "$tmp" "$self_abs"; then
+            local current_ver remote_ver
+            current_ver="$(sed -n 's/^SETUP_VERSION=//p' "$self_abs" | head -n 1)"
+            remote_ver="$(sed -n 's/^SETUP_VERSION=//p' "$tmp" | head -n 1)"
+            case "$current_ver" in ''|*[!0-9]*) current_ver=0 ;; esac
+            case "$remote_ver" in ''|*[!0-9]*) remote_ver=0 ;; esac
+            if [ "$remote_ver" -gt "$current_ver" ]; then
                 chmod +x "$tmp"
                 mv "$tmp" "$self_abs"
-                log "Updated setup.sh from ${EXTPORTER_REPO} main; restarting with the latest installer..."
+                log "Updated setup.sh from ${EXTPORTER_REPO} main (version ${current_ver} -> ${remote_ver}); restarting with the latest installer..."
                 export EXTPORTER_SELF_UPDATED=1
                 exec bash "$self_abs" "${ORIGINAL_ARGS[@]}"
             fi
