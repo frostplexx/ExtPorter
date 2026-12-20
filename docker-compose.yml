@@ -18,6 +18,7 @@ services:
             - OUTPUT_DIR=/app/output
             - CWS_DIR=/app/cws
             - LOG_LEVEL=error
+            - HOME=/home/migrator_user
             # Memory settings for Node.js - must match deploy.resources.limits.memory
             - NODE_OPTIONS=--max-old-space-size=${NODE_MAX_OLD_SPACE_SIZE:-28672} --max-semi-space-size=512 --expose-gc
         deploy:

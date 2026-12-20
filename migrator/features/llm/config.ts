@@ -12,7 +12,12 @@ dotenv.config();
  * You do NOT need to set GITHUB_TOKEN or COPILOT_API_KEY manually for Copilot to work.
  */
 export function loadLLMConfig(): CopilotConfig {
-    const model = process.env.LLM_MODEL || 'gpt-4o';
+    const defaultModel = 'gpt-4o';
+    const deprecatedAliases: Record<string, string> = {
+        'gpt-5-mini': defaultModel,
+    };
+    const configuredModel = (process.env.LLM_MODEL || defaultModel).trim();
+    const model = deprecatedAliases[configuredModel] || configuredModel;
 
     const config: CopilotConfig = {
         // API key is no longer needed - authentication is handled by copilot-auth.ts
