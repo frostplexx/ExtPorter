@@ -8,11 +8,6 @@ set -e
 CURRENT_UID="$(id -u)"
 CURRENT_GID="$(id -g)"
 
-{
-    export UID="$CURRENT_UID"
-    export GID="$CURRENT_GID"
-} 2>/dev/null || true
-
 echo "Setting up Docker containers with UID=$CURRENT_UID and GID=$CURRENT_GID"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,9 +21,9 @@ done
 echo "Created/verified directories: logs, output, cws, extensions"
 
 if command -v docker-compose >/dev/null 2>&1; then
-    exec docker-compose "$@"
+    exec env UID="$CURRENT_UID" GID="$CURRENT_GID" docker-compose "$@"
 elif command -v docker >/dev/null 2>&1; then
-    exec docker compose "$@"
+    exec env UID="$CURRENT_UID" GID="$CURRENT_GID" docker compose "$@"
 else
     echo "Error: neither 'docker-compose' nor 'docker compose' is available" >&2
     exit 1
