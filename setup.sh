@@ -13,6 +13,8 @@
 
 set -e
 
+ORIGINAL_ARGS=("$@")
+
 EXTPORTER_REPO="${EXTPORTER_REPO:-frostplexx/ExtPorter}"
 DEFAULT_DIR="${EXTPORTER_EVAL_DIR:-$HOME/ExtPorterEval}"
 
@@ -237,6 +239,36 @@ curl_fetch() {
         curl -fsSL --retry 3 --connect-timeout 20 -o "$output" "$url"
     fi
 }
+
+self_update_if_installed() {
+    [ "${EXTPORTER_SELF_UPDATED:-0}" = "1" ] && return 0
+    [ "${EXTPORTER_NO_SELF_UPDATE:-0}" = "1" ] && return 0
+    local self_dir self_abs source_info
+    source_info="${BASH_SOURCE[0]:-$0}"
+    [ -n "$source_info" ] && [ -f "$source_info" ] || return 0
+    self_dir="$(cd "$(dirname "$source_info")" 2>/dev/null && pwd || true)"
+    [ -n "$self_dir" ] || return 0
+    self_abs="$self_dir/$(basename "$source_info")"
+    [ "$self_abs" = "$INSTALL_DIR/setup.sh" ] || return 0
+
+    mkdir -p "$TMP_DIR" 2>/dev/null || return 0
+    local tmp="$TMP_DIR/setup.sh.update.$$"
+    local url="https://raw.githubusercontent.com/${EXTPORTER_REPO}/main/setup.sh"
+    if curl_fetch "$tmp" "$url" 2>/dev/null; then
+        if [ "$(head -n 1 "$tmp" 2>/dev/null)" = "#!/usr/bin/env bash" ] && grep -q "EXTPORTER_REPO" "$tmp" 2>/dev/null; then
+            if ! cmp -s "$tmp" "$self_abs"; then
+                chmod +x "$tmp"
+                mv "$tmp" "$self_abs"
+                log "Updated setup.sh from ${EXTPORTER_REPO} main; restarting with the latest installer..."
+                export EXTPORTER_SELF_UPDATED=1
+                exec bash "$self_abs" "${ORIGINAL_ARGS[@]}"
+            fi
+        fi
+    fi
+    rm -f "$tmp"
+}
+
+self_update_if_installed
 
 verify_binary() {
     [ -x "$BIN_PATH" ] || return 1
@@ -736,6 +768,8 @@ EOF
             chmod +x "$dest"
         fi
     fi
+
+    log "Updated scripts: run.sh, tunnel.sh, uninstall.sh, README.txt, setup.sh"
 }
 
 check_installation() {
