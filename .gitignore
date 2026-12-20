@@ -49,6 +49,8 @@ comment.cut
 node_modules
 dist
 .env
+.env.client
+backups/
 
 # Heap cache (contains secrets from heap dumps)
 .heap_cache/
